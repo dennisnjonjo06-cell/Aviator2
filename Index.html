@@ -1,0 +1,243 @@
+<!DOCTYPE html><html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CRASH AVIATOR GAME</title>
+<style>
+body {
+  margin:0;
+  font-family: Arial, sans-serif;
+  background:#0b0f1a;
+  color:#fff;
+  text-align:center;
+}
+canvas {
+  background:#05070f;
+  display:block;
+  margin:0 auto;
+}
+.controls {
+  padding:10px;
+}
+button {
+  padding:10px 15px;
+  margin:5px;
+  border:none;
+  border-radius:6px;
+  background:#1e90ff;
+  color:#fff;
+  font-size:14px;
+}
+button:hover { background:#3399ff; }
+.slider { width:150px; }
+input {
+  padding:6px;
+  margin:5px;
+  border-radius:5px;
+  border:none;
+}
+#history {
+  max-height:120px;
+  overflow-y:auto;
+  font-size:14px;
+  margin-top:10px;
+}
+#status {
+  margin-top:10px;
+  font-size:18px;
+  color:#00ffcc;
+}
+</style>
+</head>
+<body><h2>CRASH AVIATOR GAME</h2>
+<canvas id="gameCanvas" width="400" height="500"></canvas><div class="controls">
+  <button onclick="startGame()">Start</button>
+  <button onclick="cashout()">Cashout</button>
+  <button id="soundToggle" onclick="toggleSound()">Sound: ON</button>
+  <button onclick="resetGame()">Reset</button>
+  <br><br>
+  Auto Cashout:
+  <input type="number" id="autoCashoutInput" placeholder="e.g. 2.00" step="0.1">
+  <br><br>
+  Volume:
+  <input type="range" min="0" max="1" step="0.01" value="0.5" class="slider" id="volumeSlider" onchange="setVolume(this.value)">
+</div><div id="status"></div>
+<div id="history"></div><script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+let multiplier = 1;
+let running = false;
+let crashPoint = 0;
+let startTime;
+let cashouted = false;
+let autoCashoutValue = null;
+let history = [];
+
+// Seeds
+let serverSeed = Math.random().toString(36).substring(2);
+let clientSeed = "player";
+let nonce = 0;
+
+// Audio
+let audioCtx;
+let masterGain;
+let ambientOsc;
+let soundOn = true;
+
+function initAudio() {
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  masterGain = audioCtx.createGain();
+  masterGain.gain.value = 0.5;
+  masterGain.connect(audioCtx.destination);
+
+  ambientOsc = audioCtx.createOscillator();
+  ambientOsc.type = "sine";
+  ambientOsc.frequency.value = 60;
+
+  let ambientGain = audioCtx.createGain();
+  ambientGain.gain.value = 0.02;
+
+  ambientOsc.connect(ambientGain);
+  ambientGain.connect(masterGain);
+  ambientOsc.start();
+}
+
+function playBeep(freq, duration) {
+  if (!soundOn) return;
+  let osc = audioCtx.createOscillator();
+  let gain = audioCtx.createGain();
+  osc.frequency.value = freq;
+  osc.connect(gain);
+  gain.connect(masterGain);
+  osc.start();
+  gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + duration);
+  osc.stop(audioCtx.currentTime + duration);
+}
+
+function startSound(){ playBeep(300,0.2); }
+function cashSound(){ playBeep(600,0.3); }
+function crashSound(){ playBeep(100,0.5); vibrate(200); }
+
+function toggleSound() {
+  soundOn = !soundOn;
+  document.getElementById("soundToggle").innerText = "Sound: " + (soundOn ? "ON" : "OFF");
+}
+
+function setVolume(val) {
+  if (masterGain) masterGain.gain.value = val;
+}
+
+function vibrate(ms){ if (navigator.vibrate) navigator.vibrate(ms); }
+
+async function sha256(message) {
+  const encoder = new TextEncoder();
+  const data = encoder.encode(message);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map(b => b.toString(16).padStart(2,'0')).join('');
+}
+
+async function generateCrashPoint() {
+  nonce++;
+  const input = `${serverSeed}:${clientSeed}:${nonce}`;
+  const hash = await sha256(input);
+  const hex = hash.substring(0,13);
+  const int = parseInt(hex,16);
+  const e = Math.pow(2,52);
+  let crash = Math.floor((100*e - int)/(e-int))/100;
+  crash = crash * 0.99;
+  if (Math.random() < 0.02) return 1;
+  return Math.max(1, parseFloat(crash.toFixed(2)));
+}
+
+async function startGame() {
+  if (!audioCtx) initAudio();
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+
+  crashPoint = await generateCrashPoint();
+  multiplier = 1;
+  running = true;
+  cashouted = false;
+  startTime = Date.now();
+
+  let input = document.getElementById("autoCashoutInput").value;
+  let autoVal = Number(input);
+  autoCashoutValue = (!input || isNaN(autoVal) || autoVal <= 1) ? null : autoVal;
+
+  document.getElementById("status").innerText = "Game Running...";
+  startSound();
+  animate();
+}
+
+function cashout() {
+  if (!running || cashouted) return;
+  cashouted = true;
+  cashSound();
+  history.push("Cashed at x" + multiplier.toFixed(2));
+  updateHistory();
+  document.getElementById("status").innerText = "Cashed out at x" + multiplier.toFixed(2);
+}
+
+function resetGame() {
+  running = false;
+  multiplier = 1;
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  document.getElementById("status").innerText = "Reset";
+}
+
+function updateMultiplier() {
+  let elapsed = (Date.now() - startTime) / 1000;
+  multiplier = Math.pow(1.07, elapsed);
+}
+
+function drawPlane(x,y) {
+  ctx.fillStyle = "#1e90ff";
+  ctx.beginPath();
+  ctx.moveTo(x,y);
+  ctx.lineTo(x-10,y+5);
+  ctx.lineTo(x-10,y-5);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function animate() {
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  updateMultiplier();
+
+  let x = Math.min(multiplier * 30, canvas.width - 20);
+  let y = Math.max(canvas.height - multiplier * 20, 50);
+
+  drawPlane(x,y);
+
+  ctx.fillStyle="#fff";
+  ctx.font="20px Arial";
+  ctx.fillText("x" + multiplier.toFixed(2), 150, 50);
+
+  if (soundOn && audioCtx) {
+    ambientOsc.frequency.value = 60 + multiplier * 5;
+  }
+
+  if (autoCashoutValue && multiplier >= autoCashoutValue && !cashouted) {
+    cashout();
+  }
+
+  if (multiplier >= crashPoint) {
+    running = false;
+    crashSound();
+    history.push("Crashed at x" + crashPoint);
+    updateHistory();
+    document.getElementById("status").innerText = "CRASHED at x" + crashPoint;
+    return;
+  }
+
+  if (running) requestAnimationFrame(animate);
+}
+
+function updateHistory() {
+  const h = document.getElementById("history");
+  h.innerHTML = history.slice(-10).map(item => "<div>" + item + "</div>").join("");
+}
+</script></body>
+</html>
